@@ -12,8 +12,10 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
 
+from vpnpilot.controller import WifiRetry
+from vpnpilot.networkmanager import NMConnection
 from vpnpilot.preset import PresetStore, PresetTarget, TargetKind
 from vpnpilot.state import AuthState, ConnectionInfo, ConnState
 from vpnpilot.tray import TrayApp
@@ -22,13 +24,16 @@ from vpnpilot.tray import TrayApp
 class FakeController(QObject):
     state_changed = pyqtSignal(object)
     error_occurred = pyqtSignal(str)
+    wifi_recovery_needed = pyqtSignal(object)
 
     def __init__(self) -> None:
         super().__init__()
         self.current = ConnectionInfo(state=ConnState.DISCONNECTED)
         self.connect_preset = MagicMock()
         self.disconnect = MagicMock()
+        self.reconnect_wifi_and_retry = MagicMock()
         self.force_refresh = MagicMock()
+        self.refresh_after_signin = MagicMock()
         self.poll_interval_key = "10m"
         self.last_error = None
         self.set_poll_interval_key = MagicMock(
@@ -86,6 +91,43 @@ def test_initial_menu_has_default_quick_action_and_submenu_entry(qapp_instance, 
     tray = TrayApp(qapp_instance, ctrl, preset_store=store)
     assert _connect_action_texts(tray) == ["Connect to Preset A", "Connect to…"]
     assert _submenu_texts(tray) == ["★ Preset A"]
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_wifi_recovery_requires_explicit_reconnect(qapp_instance, qtbot, store, accept):
+    ctrl = FakeController()
+    tray = TrayApp(qapp_instance, ctrl, preset_store=store)
+    retry = WifiRetry(
+        NMConnection("Home", "test-uuid", "802-11-wireless", "wlan0"),
+        {"city": "Seattle"},
+        "Reconnecting Wi-Fi will briefly interrupt the network.",
+    )
+    ctrl.wifi_recovery_needed.emit(retry)
+    dialog = tray._wifi_recovery_dialog
+    assert dialog is not None and dialog.isVisible()
+    assert "interrupt" in dialog.text()
+    ctrl.reconnect_wifi_and_retry.assert_not_called()
+
+    if accept:
+        next(b for b in dialog.buttons() if b.text() == "Reconnect Wi-Fi and retry").click()
+        ctrl.reconnect_wifi_and_retry.assert_called_once_with(retry)
+    else:
+        dialog.button(QMessageBox.StandardButton.Cancel).click()
+        ctrl.reconnect_wifi_and_retry.assert_not_called()
+
+
+def test_main_window_and_tray_share_signin_dialog(qapp_instance, qtbot, store):
+    ctrl = FakeController()
+    tray = TrayApp(qapp_instance, ctrl, preset_store=store)
+    tray._open_main_window()
+    qtbot.addWidget(tray._main_window)
+    tray._main_window.signin_btn.click()
+    panel = tray._signin_panel
+    assert panel is not None and panel.isVisible()
+    qtbot.addWidget(panel)
+    tray._open_signin_panel()
+    assert tray._signin_panel is panel
+    panel.close()
 
 
 def test_menu_grows_submenu_when_more_presets(qapp_instance, store):
@@ -182,10 +224,19 @@ def test_dynamic_actions_disabled_when_connected(qapp_instance, store):
         assert a.isEnabled() is False
 
 
-def test_dynamic_actions_enabled_when_disconnected(qapp_instance, store):
+@pytest.mark.parametrize(
+    "state",
+    [
+        ConnState.DISCONNECTED,
+        ConnState.NETWORK_OFFLINE,
+        ConnState.NETWORK_LIMITED,
+        ConnState.CAPTIVE_PORTAL,
+    ],
+)
+def test_dynamic_actions_enabled_when_connect_can_be_retried(qapp_instance, store, state):
     ctrl = FakeController()
     tray = TrayApp(qapp_instance, ctrl, preset_store=store)
-    ctrl.state_changed.emit(ConnectionInfo(state=ConnState.DISCONNECTED, auth=AuthState.SIGNED_IN))
+    ctrl.state_changed.emit(ConnectionInfo(state=state, auth=AuthState.SIGNED_IN))
     for a in tray._dynamic_actions:
         assert a.isEnabled() is True
 

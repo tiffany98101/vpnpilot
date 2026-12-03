@@ -318,16 +318,27 @@ the preset list while signed out.
 
 ### Sign-in flow
 
-The CLI's `signin` is interactive (password, TOTP, captcha). We do
-not embed it. The panel:
+The modeless `SignInPanel` is shared by the main-window and tray Sign in actions.
+It collects a masked password and optional authenticator/recovery code. The
+`SignInSession` transport runs `protonvpn signin --totp -- USERNAME` on a private,
+echo-disabled PTY using a nonblocking Qt socket notifier and bounded polling.
+Only recognized Password / 2FA Token prompts receive input. Secrets never go
+in argv, environment, logs, or VPNPilot persistence; fields clear on submission
+and dismissal. Proton's official CLI owns the normal session/keyring storage.
 
-1. Pre-fills the suggested command using the last-known email from
-   `JsonStateStore` (`<email>` placeholder if first launch).
-2. Provides a Copy button that puts `protonvpn signin <email>` on
-   the clipboard.
-3. Auto-rechecks every 5 seconds via `Controller.force_refresh()`.
-4. Closes itself the moment a state-change with `AuthState.SIGNED_IN`
-   arrives.
+The transport requires a recognized success line and exit 0, returns fixed safe
+messages for failures, and kills/reaps its child on cancel, timeout (five minutes),
+Close/Escape, or application shutdown. Raw authentication output is not logged
+or rendered. Missing/changed CLI prompts use a safely quoted terminal-command
+fallback, which also supports security keys. Never run the real CLI in tests;
+`tests/test_signin_session.py` uses local fake CLI processes.
+
+External sign-in still auto-rechecks every five seconds while the panel is idle
+and closes on observed SIGNED_IN. Rechecks pause while embedded authentication
+runs. Successful embedded sign-in calls `Controller.refresh_after_signin()`;
+this waits for any old probe and starts a fresh one so stale signed-out state
+cannot hide the new session. The main-window action is hidden for the manual
+NetworkManager backend, which does not require a Proton CLI account session.
 
 ### Public IP
 
@@ -384,7 +395,7 @@ make install-dev   # python3 -m venv .venv; pip install -e .[dev]
 make run           # python -m vpnpilot from the venv
 make test          # pytest (mocks subprocess, fakes sysfs)
 make lint          # ruff (excludes src/vpnpilot/_vendor)
-make rpm           # builds ./dist/vpnpilot-<v>-<n>.fc44.noarch.rpm
+make rpm           # builds ./dist/vpnpilot-<v>-<n>.fc45.noarch.rpm on Fedora 45
 make clean         # removes dist/, .rpmbuild/, __pycache__/
 ```
 
@@ -393,7 +404,7 @@ tracked files in the current working tree so dirty tracked changes are included.
 The release helper `./scripts/build-rpm.sh` is the CI/tag path and writes
 RPM/SRPM artifacts under `~/rpmbuild/`.
 
-### Building the RPM from scratch on a fresh Fedora 44
+### Building the RPM from scratch on a fresh Fedora 45
 
 ```sh
 sudo dnf install -y rpm-build python3-devel pyproject-rpm-macros desktop-file-utils
@@ -415,10 +426,9 @@ file is at `/usr/share/applications/vpnpilot.desktop`; icon at
 - `python3-pyqt6` (hard `Requires:`).
 - Working system tray:
   - **KDE Plasma 6**: built-in, no extension needed.
-  - **GNOME**: AppIndicator extension required. RPM has it as
-    `Recommends:` but cannot install it from RPM (Fedora doesn't ship
-    that extension). vpnpilot detects its absence at startup and
-    shows the install URL.
+  - **GNOME**: enable the AppIndicator extension. The RPM recommends
+    Fedora's `gnome-shell-extension-appindicator` package. VPNPilot detects
+    an unavailable tray at startup and shows the extension's install URL.
 
 ## Things not yet built (deliberate scope cut)
 

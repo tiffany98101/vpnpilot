@@ -241,7 +241,9 @@ async def test_network_status_detector_accepts_ipv6_default_route(monkeypatch):
     ],
 )
 @pytest.mark.asyncio
-async def test_network_status_detector_reports_nm_connectivity(monkeypatch, connectivity, expected_state):
+async def test_network_status_detector_reports_nm_connectivity(
+    monkeypatch, connectivity, expected_state
+):
     calls: list[list[str]] = []
 
     async def fake_run(argv, *, timeout):
@@ -255,7 +257,22 @@ async def test_network_status_detector_reports_nm_connectivity(monkeypatch, conn
     info = await det.detect()
 
     assert info.state is expected_state
-    assert calls == [["nmcli", "-t", "-f", "CONNECTIVITY", "general"]]
+    assert calls == [
+        ["nmcli", "-t", "-f", "CONNECTIVITY", "general"],
+        ["nmcli", "-t", "networking", "connectivity", "check"],
+    ]
+
+
+async def test_network_status_detector_rechecks_stale_limited_result(monkeypatch):
+    async def fake_run(argv, *, timeout):
+        if argv == ["nmcli", "-t", "networking", "connectivity", "check"]:
+            return CLIResult(0, "full\n", "")
+        if argv[0] == "nmcli":
+            return CLIResult(0, "limited\n", "")
+        return CLIResult(0, "default via 10.0.0.1 dev wlan0\n", "")
+
+    monkeypatch.setattr("vpnpilot.detect._run_command", fake_run)
+    assert (await NetworkStatusDetector().detect()).state is ConnState.DISCONNECTED
 
 
 @pytest.mark.asyncio

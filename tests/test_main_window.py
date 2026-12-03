@@ -143,6 +143,39 @@ def test_main_window_renders_initial_state(qapp_instance, qtbot, store):
     assert win.setup_help_btn.text() == "Troubleshooting…"
 
 
+def test_main_window_offers_signin_when_signed_out_or_unknown(qapp_instance, qtbot, store):
+    callback = MagicMock()
+    ctrl = FakeController()
+    win = MainWindow(ctrl, store, on_signin=callback)
+    qtbot.addWidget(win)
+    win.show()
+    assert win.signin_btn.isVisible()
+    win.signin_btn.click()
+    callback.assert_called_once()
+    ctrl.state_changed.emit(ConnectionInfo(state=ConnState.DISCONNECTED, auth=AuthState.SIGNED_OUT))
+    assert win.signin_btn.isVisible()
+    ctrl.state_changed.emit(ConnectionInfo(state=ConnState.DISCONNECTED, auth=AuthState.SIGNED_IN))
+    assert not win.signin_btn.isVisible()
+
+
+def test_main_window_does_not_offer_proton_signin_for_manual_nm_backend(
+    qapp_instance, qtbot, store
+):
+    ctrl = FakeController()
+    win = MainWindow(ctrl, store, on_signin=lambda: None)
+    qtbot.addWidget(win)
+    win.show()
+    ctrl.state_changed.emit(
+        ConnectionInfo(
+            state=ConnState.CONNECTED,
+            auth=AuthState.UNKNOWN,
+            backend="networkmanager-openvpn",
+        )
+    )
+    assert not win.signin_btn.isVisible()
+    assert win.disconnect_btn.isEnabled()
+
+
 def test_main_window_enables_disconnect_when_connected(qapp_instance, qtbot, store):
     ctrl = FakeController()
     win = MainWindow(ctrl, store)

@@ -670,11 +670,20 @@ NetworkManager directly.
 
 ## Sign-in
 
-Sign-in is interactive (password + optional TOTP). vpnpilot does
-**not** embed sign-in. When `protonvpn info` returns non-zero, the
-app surfaces a panel showing the exact command
-(`protonvpn signin <email>`) with a Copy button and a link to the
-Proton documentation.
+Verified against installed `proton-vpn-cli-1.1.0` on 2026-11-09:
+`protonvpn signin [OPTIONS] USERNAME` supports `--totp` to prefer an
+authenticator/recovery code over a security key. The installed command source
+uses `getpass` for `Password: ` and Click's hidden `2FA Token: ` prompt, retries
+invalid codes, and prints `Successfully signed in as '<account>'` on success.
+
+VPNPilot 0.6.0 drives `protonvpn signin --totp -- USERNAME` through a private,
+echo-disabled PTY. Passwords/codes are never argv/environment values and raw
+authentication output is never logged or displayed. A five-minute timeout and
+cancel/close/shutdown cleanup bound the process lifetime. Unknown prompts are
+not answered automatically. A shell-quoted `protonvpn signin USERNAME` command
+remains available for terminal-based security-key/other interactive flows.
+Account detection still parses `info` semantically; its exit code alone does
+not distinguish signed-in and signed-out states.
 
 ## Things to re-verify when the CLI is upgraded
 

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RELEASE_RPM="protonvpn-stable-release-1.0.4-1.noarch.rpm"
-
 # Update these pins only after downloading Proton's current release RPM and
-# key from the official repository and verifying them out-of-band:
-#   curl -fL -O "https://repo.protonvpn.com/fedora-44-stable/protonvpn-stable-release/${RELEASE_RPM}"
-#   sha256sum "${RELEASE_RPM}"
-#   curl -fL -o public_key.asc "https://repo.protonvpn.com/fedora-44-stable/public_key.asc"
-#   gpg --show-keys --with-fingerprint public_key.asc
+# key from the official repository. Compare the key fingerprint with Proton's
+# Fedora installation guide and verify the RPM signature before pinning its hash.
+# https://protonvpn.com/support/official-linux-vpn-fedora
+declare -A RELEASE_VERSION_BY_FEDORA=(
+  ["44"]="1.0.4"
+  ["45"]="1.0.5"
+)
 declare -A RELEASE_SHA256_BY_FEDORA=(
   ["44"]="c3a4ca5943b142997597c1e1248226cfafbabe914c89895e0a8b2890e422657c"
+  ["45"]="208c0d6ebb8d17d1d9ab4d16a9b9246ff59977bf742978d56f5e65b074bf6c05"
 )
 declare -A GPG_FINGERPRINT_BY_FEDORA=(
   ["44"]="6929133BDE1CE1CFA9EDB286D84176F6844830D4"
+  ["45"]="D3AA11B3B1BFB96DF3CA26A2D59CE240EB3EE0B0"
 )
 
 if [[ ! -r /etc/os-release ]]; then
@@ -45,14 +47,17 @@ if [[ -z "${FEDORA_VERSION}" ]]; then
   exit 1
 fi
 
-RELEASE_URL="https://repo.protonvpn.com/fedora-${FEDORA_VERSION}-stable/protonvpn-stable-release/${RELEASE_RPM}"
+RELEASE_VERSION="${RELEASE_VERSION_BY_FEDORA[${FEDORA_VERSION}]:-}"
 EXPECTED_RELEASE_SHA256="${RELEASE_SHA256_BY_FEDORA[${FEDORA_VERSION}]:-}"
 EXPECTED_GPG_FINGERPRINT="${GPG_FINGERPRINT_BY_FEDORA[${FEDORA_VERSION}]:-}"
-if [[ -z "${EXPECTED_RELEASE_SHA256}" || -z "${EXPECTED_GPG_FINGERPRINT}" ]]; then
-  echo "No pinned Proton repository RPM hash/GPG fingerprint for Fedora ${FEDORA_VERSION}." >&2
-  echo "Update RELEASE_SHA256_BY_FEDORA and GPG_FINGERPRINT_BY_FEDORA in this script first." >&2
+if [[ -z "${RELEASE_VERSION}" || -z "${EXPECTED_RELEASE_SHA256}" || -z "${EXPECTED_GPG_FINGERPRINT}" ]]; then
+  echo "No pinned Proton repository package and key for Fedora ${FEDORA_VERSION}." >&2
+  echo "See https://protonvpn.com/support/official-linux-vpn-fedora for Proton's installation instructions." >&2
   exit 1
 fi
+
+RELEASE_RPM="protonvpn-stable-release-${RELEASE_VERSION}-1.noarch.rpm"
+RELEASE_URL="https://repo.protonvpn.com/fedora-${FEDORA_VERSION}-stable/protonvpn-stable-release/${RELEASE_RPM}"
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "${TMPDIR}"' EXIT
 
@@ -84,7 +89,7 @@ fi
 
 sudo dnf install "./${RELEASE_RPM}"
 INSTALLED_VERSION="$(rpm -q --qf '%{VERSION} %{RELEASE}\n' protonvpn-stable-release)"
-if [[ "${INSTALLED_VERSION}" != "1.0.4 1" ]]; then
+if [[ "${INSTALLED_VERSION}" != "${RELEASE_VERSION} 1" ]]; then
   echo "Unexpected protonvpn-stable-release version: ${INSTALLED_VERSION}" >&2
   exit 1
 fi

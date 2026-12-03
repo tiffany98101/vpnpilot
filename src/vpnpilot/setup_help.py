@@ -36,7 +36,11 @@ def help_for_status(
                 "Proton VPN appears to be installed, but the CLI reports that you are "
                 "not logged in."
             ),
-            actions=(f"Run: {PROTONVPN_BIN} signin <email>", "Then refresh VPNPilot."),
+            actions=(
+                "Choose Sign in in VPNPilot's main window or tray menu.",
+                f"Terminal alternative: {PROTONVPN_BIN} signin <email>",
+                "Then refresh VPNPilot if needed.",
+            ),
             detail=safe_error,
         )
 
@@ -73,7 +77,7 @@ def help_for_status(
             message=(
                 "VPNPilot could not find a default network route, so the computer may be offline."
             ),
-            actions=("Reconnect to Wi-Fi or Ethernet, then refresh VPNPilot.",),
+            actions=("Reconnect to Wi-Fi or Ethernet, then try Connect again.",),
             detail=safe_error,
         )
 
@@ -84,7 +88,7 @@ def help_for_status(
                 "NetworkManager reports captive portal connectivity, so Proton VPN cannot "
                 "reach the public internet yet."
             ),
-            actions=("Open a browser and sign in to the Wi-Fi portal.", "Then refresh VPNPilot."),
+            actions=("Open a browser and sign in to the Wi-Fi portal, then try Connect again.",),
             detail=safe_error,
         )
 
@@ -95,7 +99,7 @@ def help_for_status(
                 "NetworkManager reports limited connectivity, so Proton VPN commands may fail "
                 "until the network is fully online."
             ),
-            actions=("Reconnect to Wi-Fi or Ethernet, then refresh VPNPilot.",),
+            actions=("Reconnect to Wi-Fi or Ethernet, then try Connect again.",),
             detail=safe_error,
         )
 

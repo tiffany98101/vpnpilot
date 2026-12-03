@@ -2,10 +2,15 @@
 
 This directory contains the prebuilt VPNPilot RPM for normal git-clone installs.
 
+Version **0.6.0** is available for Fedora 45 (Python 3.15) and Fedora 44
+(Python 3.14). Both packages support in-app password and authenticator or
+recovery-code sign-in and require Proton VPN CLI 1.0.5 or later.
+Security-key sign-in uses the terminal command shown in the app.
+
 Normal users can install it from the repository root with:
 
 ```sh
-sudo dnf install ./dist/rpm/vpnpilot-*.rpm
+./scripts/install-rpm.sh
 ```
 
 Maintainers update the RPM in this directory when cutting a new release.
