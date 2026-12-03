@@ -36,10 +36,14 @@
 
 7. GitHub Actions builds RPM and SRPM artifacts for the tag.
 8. Tag builds attach the RPM and SRPM files to the GitHub Release for that tag.
-9. Test the release on a clean Fedora/KDE machine or VM:
+9. Test the release on a clean Fedora 45 machine or VM:
    - Install with `sudo dnf install ./vpnpilot-*.rpm`.
    - Verify the desktop launcher starts VPNPilot.
    - Verify Proton VPN CLI is installed automatically by dnf when the dependency is resolvable.
    - If Proton VPN CLI is not installed, verify VPNPilot shows a clear runtime message that names Proton VPN CLI and explains how to install it.
-   - Sign in separately with `protonvpn signin <email>` using your own Proton VPN account.
+   - Run `./scripts/install-protonvpn-cli-fedora.sh` on a clean Fedora system to verify the repository package and key pins.
+   - Open Sign in from the main window and tray; verify both use the same dialog.
+   - Sign in using your own account, including an authenticator/recovery code if
+     required. Verify failed credentials allow retry and Close/Escape cancels.
+   - For security keys, verify the dialog's terminal-command fallback.
    - Open the main window, click `Sync Servers`, and verify it refreshes Browse catalog state without changing the active VPN connection.

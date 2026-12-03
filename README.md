@@ -30,7 +30,9 @@ Repository: https://github.com/tiffany98101/vpnpilot
 - Country/city server browser backed by Proton VPN CLI catalog data
 - Sync Servers button that refreshes the shared Proton VPN server catalog without changing the active VPN connection
 - Optional NetworkManager OpenVPN backend for manually imported Proton profiles
-- Sign-in helper panel that copies `protonvpn signin <email>` and rechecks auth state
+- In-app sign-in with masked password and optional authenticator/recovery code,
+  cancellation, and automatic account-state refresh
+- Terminal-command fallback for security keys and other interactive prompts
 - Troubleshooting/setup-help dialog with Copy Diagnostic Info and Open Log actions
 - Single-instance lock to prevent duplicate tray icons
 - `vpnpilot catalog dump` diagnostic command
@@ -38,9 +40,10 @@ Repository: https://github.com/tiffany98101/vpnpilot
 ## Requirements
 
 - Linux desktop with a working system tray
+- Fedora 45 RPM uses Python 3.15. A Fedora 44 RPM is also available.
 - Fedora KDE Plasma tested
 - GNOME users need AppIndicator support
-- Official Proton VPN Linux CLI installed and signed in (`protonvpn`) for the default Proton CLI backend
+- Official Proton VPN Linux CLI 1.0.5+ installed (`protonvpn`) for the default Proton CLI backend; sign in from VPNPilot
 - NetworkManager tools (`nmcli`)
 - systemd resolver tools (`resolvectl`) for DNS diagnostics
 - Python 3.12+
@@ -57,23 +60,26 @@ The repository includes a prebuilt VPNPilot RPM under `dist/rpm/`, so normal use
 ```sh
 git clone https://github.com/tiffany98101/vpnpilot.git
 cd vpnpilot
-sudo dnf install ./dist/rpm/vpnpilot-*.rpm
+./scripts/install-rpm.sh
 ```
 
-Or use the wrapper script:
+The script selects the RPM for the installed Fedora release. To install a
+downloaded Fedora 45 RPM directly, run:
 
 ```sh
-./scripts/install-rpm.sh
+sudo dnf install ./vpnpilot-0.6.0-4.fc45.noarch.rpm
 ```
 
 The VPNPilot RPM declares Proton VPN's official Linux CLI package, `proton-vpn-cli`, as a runtime dependency. If `dnf` cannot find `proton-vpn-cli`, install Proton's Fedora repository and CLI first, then retry the VPNPilot install:
 
 ```sh
 ./scripts/install-protonvpn-cli-fedora.sh
-sudo dnf install ./dist/rpm/vpnpilot-*.rpm
+./scripts/install-rpm.sh
 ```
 
-Then sign in with your own Proton VPN account:
+Then start `vpnpilot` and choose **Sign in…** in the main window or tray menu.
+Enter your own Proton username/email and password; if prompted, enter an
+authenticator or recovery code. You can also sign in from a terminal:
 
 ```sh
 protonvpn signin you@example.com
@@ -174,7 +180,7 @@ scripts/uninstall-local.sh
 
 ## First-time setup
 
-Install Proton VPN's official Linux CLI first and sign in there before using VPNPilot. RPM installs declare `proton-vpn-cli` as a dependency, but your system must have access to Proton's Fedora repository for dnf to resolve it.
+Install Proton VPN's official Linux CLI first. RPM installs declare `proton-vpn-cli` as a dependency, but your system must have access to Proton's Fedora repository for dnf to resolve it.
 
 Check that the CLI is available:
 
@@ -183,7 +189,15 @@ command -v protonvpn
 protonvpn --help
 ```
 
-Sign in with Proton VPN CLI:
+Start VPNPilot, open its main window, and choose **Sign in…**. The dialog uses
+Proton's official CLI for authentication and session storage. VPNPilot does not
+save your password or two-factor codes, send them in command arguments, or log
+the sign-in transcript. Secrets are cleared from the form after submission or
+when it closes. Sign-in times out after five minutes; **Cancel sign-in**, Escape,
+and closing the dialog stop the pending attempt.
+
+For security keys or prompts that the form cannot handle, use the dialog's
+**Copy** command and sign in with Proton VPN CLI in a terminal:
 
 ```sh
 protonvpn signin you@example.com
@@ -265,7 +279,8 @@ curl -4 https://ifconfig.me
 4. Create or edit presets for common locations.
 5. Use `Sync Servers` when you want to refresh the country/city catalog without connecting, disconnecting, or changing the active VPN.
 6. Use Connect/Disconnect from the tray or main UI.
-7. If something fails, open `Troubleshooting / Setup Help` from the tray.
+7. Use **Sign in…** in the main window or tray if your account session expires.
+8. If something fails, open `Troubleshooting / Setup Help` from the tray.
 
 City targeting depends on Proton CLI `--city` behavior. VPNPilot stores country and city context in presets for clarity, but city connects are still best-effort unless you use an exact server ID.
 

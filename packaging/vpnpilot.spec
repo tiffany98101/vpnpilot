@@ -1,6 +1,6 @@
 Name:           vpnpilot
-Version:        0.5.0
-Release:        1%{?dist}
+Version:        0.6.0
+Release:        4%{?dist}
 Summary:        Unofficial tray UI for the ProtonVPN CLI
 
 # vpnpilot is MIT. Bundled qasync is BSD-2-Clause.
@@ -19,13 +19,14 @@ BuildRequires:  desktop-file-utils
 
 # Official Proton VPN Linux CLI. This package supplies /usr/bin/protonvpn
 # when Proton's Fedora repository is enabled.
-Requires:       proton-vpn-cli
+Requires:       proton-vpn-cli >= 1.0.5
 # Qt UI dependency (only one of vpnpilot's runtime deps that is in
 # Fedora repos; pydantic isn't used yet, qasync is bundled).
 Requires:       python3-pyqt6
 Requires:       iproute
 Requires:       hicolor-icon-theme
 Requires:       NetworkManager
+Requires:       /usr/bin/busctl
 Recommends:     systemd-resolved
 # A working system tray is needed. On KDE Plasma it's built-in; on
 # GNOME the user installs the AppIndicator extension. We don't try
@@ -57,6 +58,8 @@ trademark and logos are not used.
 # Desktop file
 install -Dm0644 packaging/vpnpilot.desktop \
     %{buildroot}%{_datadir}/applications/vpnpilot.desktop
+desktop-file-edit --set-key=Exec --set-value=%{_bindir}/vpnpilot \
+    %{buildroot}%{_datadir}/applications/vpnpilot.desktop
 desktop-file-validate %{buildroot}%{_datadir}/applications/vpnpilot.desktop
 
 # Application icon (scalable hicolor)
@@ -76,6 +79,24 @@ install -Dm0644 packaging/metainfo/vpnpilot.metainfo.xml \
 %{_metainfodir}/vpnpilot.metainfo.xml
 
 %changelog
+* Tue Nov 17 2026 VPNPilot contributors - 0.6.0-4
+- Recheck degraded connectivity and show Proton VPN setup errors separately from progress.
+- Offer to reconnect the affected Wi-Fi profile and retry after a saved interface binding change.
+
+* Tue Nov 17 2026 VPNPilot contributors - 0.6.0-3
+- Refresh on NetworkManager connectivity changes and recheck cached network warnings before Connect.
+
+* Sat Nov 14 2026 VPNPilot contributors - 0.6.0-2
+- Build for Fedora 45 and Python 3.15.
+- Add Fedora 45 Proton repository pins and choose the RPM for the installed Fedora release.
+- Use the system entry point in the packaged desktop launcher.
+
+* Mon Nov 09 2026 Tiffany von Arnim <tiffany.vonarnim@gmail.com> - 0.6.0-1
+- Add in-app Proton sign-in with masked password and authenticator/recovery code
+  prompts, cancellation, timeouts, safe errors and no VPNPilot secret storage.
+- Add a main-window sign-in action sharing the existing tray dialog.
+- Retain the terminal-command fallback for security keys and other prompts.
+
 * Thu May 14 2026 Tiffany von Arnim <tiffany.vonarnim@gmail.com> - 0.5.0-1
 - Server browser UI (BrowseTab): two-pane country/city view in main window,
   backed by ServerCatalog. Countries pane with text filter and state glyphs;

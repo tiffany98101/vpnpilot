@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import shutil
 from dataclasses import dataclass
 
 from .cli import CLIResult
+from .detect import _run_command
 from .state import AuthState, ConnectionInfo, ConnState
 
 log = logging.getLogger(__name__)
@@ -89,6 +91,99 @@ def parse_nmcli_connections(text: str, *, active: bool) -> list[NMConnection]:
             name, uuid, type_ = parts[:3]
             connections.append(NMConnection(name=name, uuid=uuid, type=type_))
     return connections
+
+
+async def find_wifi_profile_mismatch() -> NMConnection | None:
+    """Find an active Wi-Fi profile with a pending interface binding change."""
+    result = await _run_command(
+        ["nmcli", "-t", "-f", "NAME,UUID,TYPE,DEVICE", "connection", "show", "--active"],
+        timeout=3.0,
+    )
+    if not result.ok:
+        return None
+    profiles = [
+        profile
+        for profile in parse_nmcli_connections(result.stdout, active=True)
+        if profile.type == "802-11-wireless" and profile.device and profile.uuid
+    ]
+    mismatches = await asyncio.gather(*(_wifi_interface_binding_changed(p) for p in profiles))
+    matches = [profile for profile, changed in zip(profiles, mismatches, strict=True) if changed]
+    return matches[0] if len(matches) == 1 else None
+
+
+async def _wifi_interface_binding_changed(profile: NMConnection) -> bool:
+    if not profile.device:
+        return False
+    path, saved = await asyncio.gather(
+        _run_command(
+            ["nmcli", "-e", "no", "-g", "GENERAL.DBUS-PATH", "device", "show", profile.device],
+            timeout=3.0,
+        ),
+        _run_command(
+            [
+                "nmcli",
+                "-e",
+                "no",
+                "-g",
+                "connection.interface-name",
+                "connection",
+                "show",
+                "uuid",
+                profile.uuid,
+            ],
+            timeout=3.0,
+        ),
+    )
+    if not path.ok or not saved.ok or not path.stdout.strip():
+        return False
+    binding = saved.stdout.strip()
+    if binding not in {"", profile.device}:
+        # The edited profile cannot be reactivated on this device.
+        return False
+    applied = await _run_command(
+        [
+            "busctl",
+            "--system",
+            "--json=short",
+            "call",
+            "org.freedesktop.NetworkManager",
+            path.stdout.strip(),
+            "org.freedesktop.NetworkManager.Device",
+            "GetAppliedConnection",
+            "u",
+            "0",
+        ],
+        timeout=3.0,
+    )
+    if not applied.ok:
+        return False
+    try:
+        connection = json.loads(applied.stdout)["data"][0]["connection"]
+        return (
+            connection["uuid"]["data"] == profile.uuid
+            and (connection.get("interface-name", {}).get("data") or "") != binding
+        )
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return False
+
+
+async def reconnect_wifi(profile: NMConnection) -> CLIResult:
+    # Ask NetworkManager to replace the activation in one operation so it
+    # handles both the teardown and the activation of the same profile.
+    return await _run_command(
+        [
+            "nmcli",
+            "-w",
+            "30",
+            "connection",
+            "up",
+            "uuid",
+            profile.uuid,
+            "ifname",
+            profile.device or "",
+        ],
+        timeout=32.0,
+    )
 
 
 def _split_nmcli_terse(line: str) -> list[str]:

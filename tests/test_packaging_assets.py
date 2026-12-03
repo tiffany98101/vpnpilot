@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -99,13 +103,45 @@ def test_rpm_install_script_installs_prebuilt_rpm_only():
     assert script.exists()
     assert os.access(script, os.X_OK)
     assert "set -euo pipefail" in text
-    assert "dist/rpm/vpnpilot-*.rpm" in text
     assert "sudo dnf install" in text
     assert "rpmbuild" not in text
     assert not any(
         line.strip().startswith(("pip ", "python -m pip", "python3 -m pip"))
         for line in text.splitlines()
     )
+
+
+@pytest.mark.parametrize("fedora_version", ["44", "45", "46"])
+def test_rpm_install_script_selects_the_running_fedora_release(
+    tmp_path, monkeypatch, fedora_version
+):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    wrapper = scripts / "install-rpm.sh"
+    shutil.copy2(ROOT / "scripts/install-rpm.sh", wrapper)
+    rpm_dir = tmp_path / "dist/rpm"
+    rpm_dir.mkdir(parents=True)
+    for version in ("44", "45"):
+        (rpm_dir / f"vpnpilot-0.6.0-1.fc{version}.noarch.rpm").touch()
+
+    for tool, command in {"rpm": 'echo "$TEST_FEDORA"', "sudo": 'echo "$*"'}.items():
+        executable = scripts / tool
+        executable.write_text(f"#!/bin/bash\n{command}\n")
+        executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{scripts}:{os.environ['PATH']}")
+    monkeypatch.setenv("TEST_FEDORA", fedora_version)
+
+    result = subprocess.run([wrapper], capture_output=True, text=True, check=False)
+
+    if fedora_version == "46":
+        assert result.returncode == 1
+        assert "No prebuilt VPNPilot RPM for Fedora 46" in result.stderr
+        assert result.stdout == ""
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == (
+            f"dnf install ./dist/rpm/vpnpilot-0.6.0-1.fc{fedora_version}.noarch.rpm"
+        )
 
 
 def test_protonvpn_cli_fedora_helper_is_safe_and_executable():
@@ -131,7 +167,7 @@ def test_github_actions_rpm_workflow_builds_and_publishes():
     text = workflow.read_text(encoding="utf-8")
 
     assert workflow.exists()
-    assert "fedora:latest" in text
+    assert "fedora:45" in text
     assert "pytest -q" in text
     assert "./scripts/build-rpm.sh" in text
     assert "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4" in text
@@ -148,7 +184,7 @@ def test_github_actions_rpm_workflow_builds_and_publishes():
 def test_readme_mentions_local_install_logs_and_diagnostics():
     text = _read("README.md")
 
-    assert "sudo dnf install ./dist/rpm/vpnpilot-*.rpm" in text
+    assert "sudo dnf install ./vpnpilot-" in text
     assert "./scripts/install-rpm.sh" in text
     assert "scripts/install-local.sh" in text
     assert "scripts/uninstall-local.sh" in text

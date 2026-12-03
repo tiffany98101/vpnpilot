@@ -8,13 +8,13 @@ import time
 from collections.abc import Callable
 from importlib.resources import files
 
-from PyQt6.QtCore import QTimer, QUrl
+from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_NAME, __version__
 from .catalog import ServerCatalog
-from .controller import POLL_INTERVAL_CHOICES, Controller
+from .controller import POLL_INTERVAL_CHOICES, Controller, WifiRetry
 from .detect import detect_official_proton_gui_processes
 from .diagnostics import collect_diagnostics
 from .main_window import MainWindow
@@ -23,7 +23,7 @@ from .preset import Preset, PresetStore
 from .setup_help import help_for_status
 from .setup_help_dialog import SetupHelpDialog
 from .signin_panel import SignInPanel
-from .state import AuthState, ConnectionInfo, ConnState
+from .state import NETWORK_UNAVAILABLE_STATES, AuthState, ConnectionInfo, ConnState
 from .user_state import NullPersistence, Persistence
 
 log = logging.getLogger(__name__)
@@ -71,6 +71,7 @@ class TrayApp:
         self._tray.setToolTip(f"{APP_NAME} {__version__}")
         self._signin_panel: SignInPanel | None = None
         self._main_window: MainWindow | None = None
+        self._wifi_recovery_dialog: QMessageBox | None = None
         self._setup_help_dialog: SetupHelpDialog | None = None
         self._gui_conflict_timer = QTimer(self._tray)
         self._gui_conflict_timer.setInterval(_GUI_CONFLICT_POLL_MS)
@@ -238,19 +239,17 @@ class TrayApp:
         self._apply_state_to_dynamic_actions(self._controller.current)
 
     def _apply_state_to_dynamic_actions(self, info: ConnectionInfo) -> None:
-        # Disabled when signed-out (can't connect) or when something is
-        # already in flight / connected. Matches the previous hardcoded
-        # Seattle entry's enable rule.
-        if info.auth is AuthState.SIGNED_OUT:
-            enabled = False
-        else:
-            enabled = info.state is ConnState.DISCONNECTED
+        # Allow Connect to recheck a network warning immediately.
+        enabled = info.auth is not AuthState.SIGNED_OUT and (
+            info.state is ConnState.DISCONNECTED or info.state in NETWORK_UNAVAILABLE_STATES
+        )
         for a in self._dynamic_actions:
             a.setEnabled(enabled)
 
     def _connect_signals(self) -> None:
         self._controller.state_changed.connect(self._render)
         self._controller.error_occurred.connect(self._on_error)
+        self._controller.wifi_recovery_needed.connect(self._offer_wifi_recovery)
         # Left-click on the tray icon opens the main window. The tray
         # previously had no .activated handler, so this is purely
         # additive — context menu (right-click) keeps working as before.
@@ -286,6 +285,7 @@ class TrayApp:
                 self._controller,
                 self._preset_store,
                 catalog=self._catalog,
+                on_signin=self._open_signin_panel,
             )
         self._main_window.show()
         self._main_window.raise_()
@@ -299,6 +299,29 @@ class TrayApp:
     def _on_error(self, msg: str) -> None:
         log.warning("controller error: %s", msg)
         self._show_warning(msg, duration_ms=5000)
+
+    def _offer_wifi_recovery(self, retry: WifiRetry) -> None:
+        if self._wifi_recovery_dialog is not None:
+            self._wifi_recovery_dialog.close()
+        parent = self._main_window if self._main_window and self._main_window.isVisible() else None
+        dialog = QMessageBox(parent)
+        dialog.setWindowTitle("VPN setup failed")
+        dialog.setIcon(QMessageBox.Icon.Warning)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(retry.error)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Cancel)
+        action = dialog.addButton("Reconnect Wi-Fi and retry", QMessageBox.ButtonRole.AcceptRole)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+
+        def finish(_result: int) -> None:
+            if dialog.clickedButton() is action:
+                self._controller.reconnect_wifi_and_retry(retry)
+            self._wifi_recovery_dialog = None
+            dialog.deleteLater()
+
+        dialog.finished.connect(finish)
+        self._wifi_recovery_dialog = dialog
+        dialog.open()
 
     def _copy_diagnostic_info(self) -> None:
         if self._diagnostics_task is not None and not self._diagnostics_task.done():
@@ -393,6 +416,7 @@ class TrayApp:
         self._signin_panel = SignInPanel(
             last_email=self._persistence.last_email(),
             on_recheck=self._controller.force_refresh,
+            on_signed_in=self._controller.refresh_after_signin,
             state_signal=self._controller.state_changed,
         )
         self._signin_panel.show()
@@ -402,6 +426,12 @@ class TrayApp:
     # ----- rendering -----
 
     def _render(self, info: ConnectionInfo) -> None:
+        if self._wifi_recovery_dialog is not None and info.state in {
+            ConnState.TRANSITIONING,
+            ConnState.CONNECTED,
+            ConnState.EXTERNAL_VPN_ACTIVE,
+        }:
+            self._wifi_recovery_dialog.close()
         # Auth state takes priority over connection state for the UI:
         # if we're signed out, the whole "connect/disconnect" UX is
         # unavailable and we surface the sign-in path instead.

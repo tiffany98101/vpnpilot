@@ -1,9 +1,7 @@
 """Main window: status panel, preset list, disconnect footer.
 
 The main window is modeless. It reacts to controller.state_changed the
-same way the tray does, but renders more detail. The tray remains the
-sign-in path; this window only indicates auth status, it doesn't host
-the sign-in flow.
+same way the tray does and shares the tray-owned sign-in dialog.
 """
 
 from __future__ import annotations
@@ -35,6 +33,7 @@ from .browser import BrowseTab
 from .catalog import ServerCatalog
 from .controller import Controller
 from .diagnostics import collect_diagnostics
+from .networkmanager import NM_BACKEND_NAME
 from .paths import default_log_path
 from .preset import (
     Preset,
@@ -431,6 +430,8 @@ class MainWindow(QMainWindow):
         preset_store: PresetStore,
         catalog: ServerCatalog | None = None,
         parent: QWidget | None = None,
+        *,
+        on_signin: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(APP_NAME)
@@ -443,6 +444,7 @@ class MainWindow(QMainWindow):
         self._controller = controller
         self._preset_store = preset_store
         self._catalog = catalog
+        self._on_signin = on_signin
         self._diagnostics_task: asyncio.Task | None = None
         self._setup_help_dialog: SetupHelpDialog | None = None
 
@@ -477,6 +479,10 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.tab_widget, stretch=1)
 
         footer = QHBoxLayout()
+        self.signin_btn = QPushButton("Sign in…")
+        self.signin_btn.setObjectName("signinButton")
+        self.signin_btn.clicked.connect(lambda: self._on_signin() if self._on_signin else None)
+        footer.addWidget(self.signin_btn)
         footer.addStretch(1)
         self.sync_servers_btn = QPushButton("Sync Servers")
         self.sync_servers_btn.setObjectName("syncServersButton")
@@ -515,6 +521,11 @@ class MainWindow(QMainWindow):
 
     def _on_state_changed(self, info: ConnectionInfo) -> None:
         self.status_panel.render(info)
+        self.signin_btn.setVisible(
+            self._on_signin is not None
+            and info.auth is not AuthState.SIGNED_IN
+            and info.backend != NM_BACKEND_NAME
+        )
         self.preset_panel.update_for_connection(info)
         # Disconnect stays enabled whenever we observe CONNECTED,
         # regardless of auth state — see CLAUDE.md "Auth axis".

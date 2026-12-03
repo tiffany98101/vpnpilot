@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 
 import pytest
@@ -99,9 +100,17 @@ async def test_connect_preset_emits_transitioning_then_connected(qapp, tmp_path)
         connect_result=CLIResult(0, "", ""),
         disconnect_result=CLIResult(0, "", ""),
     )
-    detector = ScriptedDetector(answers=[
-        ConnectionInfo(state=ConnState.CONNECTED, interface="proton0", server="US-WA#1", city="Seattle", country="US"),
-    ])
+    detector = ScriptedDetector(
+        answers=[
+            ConnectionInfo(
+                state=ConnState.CONNECTED,
+                interface="proton0",
+                server="US-WA#1",
+                city="Seattle",
+                country="US",
+            ),
+        ]
+    )
     store = PresetStore(path=tmp_path / "presets.json")
     seattle = store.load()[0]
     ctrl = Controller(cli, detector, poll_interval=0.05, preset_store=store)
@@ -126,9 +135,11 @@ async def test_disconnect_calls_cli(qapp):
         connect_result=CLIResult(0, "", ""),
         disconnect_result=CLIResult(0, "", ""),
     )
-    detector = ScriptedDetector(answers=[
-        ConnectionInfo(state=ConnState.DISCONNECTED),
-    ])
+    detector = ScriptedDetector(
+        answers=[
+            ConnectionInfo(state=ConnState.DISCONNECTED),
+        ]
+    )
     ctrl = Controller(cli, detector)
     ctrl.disconnect()
     for _ in range(20):
@@ -288,9 +299,50 @@ async def test_manual_refresh_forces_refresh(qapp):
 
 
 @pytest.mark.asyncio
+async def test_post_signin_refresh_waits_for_old_probe_then_gets_fresh_auth(qapp):
+    class AuthRaceDetector(Detector):
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+            self.calls = 0
+
+        async def detect(self):
+            self.calls += 1
+            if self.calls == 1:
+                self.started.set()
+                await self.release.wait()
+                return ConnectionInfo(state=ConnState.DISCONNECTED, auth=AuthState.SIGNED_OUT)
+            return ConnectionInfo(
+                state=ConnState.DISCONNECTED,
+                auth=AuthState.SIGNED_IN,
+                account_email="user@example.com",
+            )
+
+    detector = AuthRaceDetector()
+    cli = ScriptedCLI(connect_result=CLIResult(0, "", ""), disconnect_result=CLIResult(0, "", ""))
+    ctrl = Controller(cli, detector, poll_interval=None)
+    old_probe = asyncio.create_task(ctrl._refresh_state())
+    await detector.started.wait()
+    ctrl.refresh_after_signin()
+    await asyncio.sleep(0)
+    detector.release.set()
+    await old_probe
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert ctrl.current.auth is AuthState.SIGNED_IN
+    assert detector.calls == 2
+    ctrl.stop()
+
+
+@pytest.mark.asyncio
 async def test_cli_failure_surfaces_via_error_signal(qapp, tmp_path):
     cli = ScriptedCLI(
-        connect_result=CLIResult(1, "", "boom: server unreachable"),
+        connect_result=CLIResult(
+            1,
+            "Server list is outdated, updating... This may take a moment.\n"
+            "Error: boom: server unreachable\n",
+            "",
+        ),
         disconnect_result=CLIResult(0, "", ""),
     )
     detector = ScriptedDetector(answers=[ConnectionInfo(state=ConnState.DISCONNECTED)])
@@ -305,6 +357,106 @@ async def test_cli_failure_surfaces_via_error_signal(qapp, tmp_path):
         if ctrl._in_flight and ctrl._in_flight.done():
             break
     assert errors and "boom" in errors[0]
+
+
+@pytest.mark.parametrize("failure", [None, "cleanup", "wifi", "profile changed"])
+async def test_proton_recovers_saved_wifi_mismatch_on_request(qapp, monkeypatch, failure):
+    profile_uuid = "7985c60b-48e5-4896-bd71-6c8e624d18bf"
+    path = "/org/freedesktop/NetworkManager/Devices/2"
+    commands = []
+    profile_changed = False
+
+    async def run(argv, *, timeout):
+        match argv:
+            case ["nmcli", "-t", "-f", "NAME,UUID,TYPE,DEVICE", "connection", "show", "--active"]:
+                active = "" if profile_changed else f"Home:{profile_uuid}:802-11-wireless:wlan0\n"
+                return CLIResult(0, active, "")
+            case ["nmcli", "-e", "no", "-g", "GENERAL.DBUS-PATH", "device", "show", "wlan0"]:
+                return CLIResult(0, path + "\n", "")
+            case [
+                "nmcli",
+                "-e",
+                "no",
+                "-g",
+                "connection.interface-name",
+                "connection",
+                "show",
+                "uuid",
+                ident,
+            ] if ident == profile_uuid:
+                return CLIResult(0, "wlan0\n", "")
+            case [
+                "busctl",
+                "--system",
+                "--json=short",
+                "call",
+                "org.freedesktop.NetworkManager",
+                obj,
+                "org.freedesktop.NetworkManager.Device",
+                "GetAppliedConnection",
+                "u",
+                "0",
+            ] if obj == path:
+                data = [{"connection": {"uuid": {"type": "s", "data": profile_uuid}}}, 1]
+                return CLIResult(0, json.dumps({"type": "a{sa{sv}}t", "data": data}), "")
+            case ["nmcli", "-w", "30", "connection", "up", "uuid", ident, "ifname", "wlan0"] if (
+                ident == profile_uuid
+            ):
+                commands.append("reactivate")
+                return (
+                    CLIResult(1, "", "Error: Wi-Fi activation failed")
+                    if failure == "wifi"
+                    else CLIResult(0, "", "")
+                )
+        raise AssertionError(argv)
+
+    class RecoveryCLI(ScriptedCLI):
+        async def connect(self, **kwargs):
+            commands.append("connect")
+            result = await super().connect(**kwargs)
+            self._connect_result = CLIResult(0, "", "")
+            return result
+
+        async def disconnect(self):
+            commands.append("cleanup")
+            return await super().disconnect()
+
+    monkeypatch.setattr("vpnpilot.networkmanager._run_command", run)
+    cli = RecoveryCLI(
+        connect_result=CLIResult(1, "Server list is outdated, updating...\n", ""),
+        disconnect_result=CLIResult(1, "", "Error: Cleanup failed")
+        if failure == "cleanup"
+        else CLIResult(0, "", ""),
+    )
+    detector = ScriptedDetector(answers=[ConnectionInfo(state=ConnState.DISCONNECTED)])
+    ctrl = Controller(cli, detector, poll_interval=None)
+    errors, offers = [], []
+    ctrl.error_occurred.connect(errors.append)
+    ctrl.wifi_recovery_needed.connect(offers.append)
+
+    ctrl.connect_to_server_id("US-WA#187")
+    await ctrl._in_flight
+    assert commands == ["connect"]
+    assert "connection.interface-name" in errors[-1]
+    [offer] = offers
+
+    profile_changed = failure == "profile changed"
+    ctrl.reconnect_wifi_and_retry(offer)
+    await ctrl._in_flight
+
+    if failure == "profile changed":
+        assert commands == ["connect"]
+        assert "Wi-Fi connection changed" in errors[-1]
+    elif failure == "cleanup":
+        assert commands == ["connect", "cleanup"]
+        assert "Cleanup failed" in errors[-1]
+    elif failure == "wifi":
+        assert commands == ["connect", "cleanup", "reactivate"]
+        assert "Wi-Fi activation failed" in errors[-1]
+    else:
+        assert commands == ["connect", "cleanup", "reactivate", "connect"]
+        assert cli.connect_calls == [{"server_id": "US-WA#187"}] * 2
+    assert offers == [offer]
 
 
 @pytest.mark.asyncio
@@ -347,9 +499,11 @@ async def test_disconnect_not_gated_on_auth_state(qapp):
         connect_result=CLIResult(0, "", ""),
         disconnect_result=CLIResult(0, "", ""),
     )
-    detector = ScriptedDetector(answers=[
-        ConnectionInfo(state=ConnState.DISCONNECTED, auth=AuthState.SIGNED_OUT),
-    ])
+    detector = ScriptedDetector(
+        answers=[
+            ConnectionInfo(state=ConnState.DISCONNECTED, auth=AuthState.SIGNED_OUT),
+        ]
+    )
     ctrl = Controller(cli, detector)
     await ctrl._refresh_state()  # learn SIGNED_OUT
 
@@ -451,7 +605,9 @@ async def test_connect_preset_blocked_when_signed_out(qapp, tmp_path):
     ],
 )
 @pytest.mark.asyncio
-async def test_connect_preset_blocked_when_network_unavailable(qapp, tmp_path, state, expected_error):
+async def test_connect_preset_blocked_when_network_unavailable(
+    qapp, tmp_path, state, expected_error
+):
     cli = ScriptedCLI(
         connect_result=CLIResult(0, "", ""),
         disconnect_result=CLIResult(0, "", ""),
@@ -467,8 +623,86 @@ async def test_connect_preset_blocked_when_network_unavailable(qapp, tmp_path, s
 
     ctrl.connect_preset(presets[0].id)
     await asyncio.sleep(0.02)
+    assert detector.calls == 2
     assert cli.connect_calls == []
     assert errors and expected_error in errors[0].lower()
+
+
+@pytest.mark.parametrize(
+    "cached_state, action, expected_kwargs",
+    [
+        (ConnState.NETWORK_LIMITED, "preset", {"city": "Seattle"}),
+        (ConnState.NETWORK_OFFLINE, "location", {"country": "DE"}),
+        (ConnState.CAPTIVE_PORTAL, "server", {"server_id": "US-WA#187"}),
+    ],
+)
+async def test_connect_rechecks_cached_network_warning(
+    qapp, tmp_path, cached_state, action, expected_kwargs
+):
+    cli = ScriptedCLI(connect_result=CLIResult(0, "", ""), disconnect_result=CLIResult(0, "", ""))
+    detector = ScriptedDetector(
+        answers=[
+            ConnectionInfo(state=cached_state),
+            ConnectionInfo(state=ConnState.DISCONNECTED),
+            ConnectionInfo(state=ConnState.CONNECTED),
+        ]
+    )
+    store = PresetStore(path=tmp_path / "presets.json")
+    preset = store.load()[0]
+    ctrl = Controller(cli, detector, poll_interval=None, preset_store=store)
+    errors: list[str] = []
+    ctrl.error_occurred.connect(errors.append)
+    await ctrl._refresh_state()
+    assert ctrl.current.state is cached_state
+
+    if action == "preset":
+        ctrl.connect_preset(preset.id)
+    elif action == "location":
+        ctrl.connect_to_location("DE")
+    else:
+        ctrl.connect_to_server_id("us-wa#187")
+    if ctrl._in_flight is not None:
+        await ctrl._in_flight
+
+    assert cli.connect_calls == [expected_kwargs]
+    assert ctrl.current.state is ConnState.CONNECTED
+    assert errors == []
+
+
+@pytest.mark.parametrize("click_connect", [False, True])
+async def test_recovery_refresh_samples_after_an_older_probe(qapp, click_connect):
+    class RecoveryDetector(BlockingDetector):
+        async def detect(self):
+            self.calls += 1
+            if self.calls == 2:
+                self.started.set()
+                await self.release.wait()
+            state = ConnState.NETWORK_LIMITED if self.calls <= 2 else ConnState.DISCONNECTED
+            return ConnectionInfo(state=state)
+
+    cli = ScriptedCLI(connect_result=CLIResult(0, "", ""), disconnect_result=CLIResult(0, "", ""))
+    detector = RecoveryDetector()
+    ctrl = Controller(cli, detector, poll_interval=None)
+    await ctrl._refresh_state()
+    older_refresh = asyncio.create_task(ctrl._refresh_state(force=True))
+    await asyncio.wait_for(detector.started.wait(), timeout=1)
+
+    if click_connect:
+        ctrl.connect_to_location("DE")
+        recovery = ctrl._in_flight
+    else:
+        ctrl._on_network_properties_changed(
+            "org.freedesktop.NetworkManager", {"Connectivity": 4}, []
+        )
+        recovery = ctrl._network_refresh_task
+    await asyncio.sleep(0)
+    detector.release.set()
+    await older_refresh
+    if recovery is not None:
+        await asyncio.wait_for(recovery, timeout=1)
+
+    assert ctrl.current.state is ConnState.DISCONNECTED
+    assert cli.connect_calls == ([{"country": "DE"}] if click_connect else [])
 
 
 @pytest.mark.asyncio

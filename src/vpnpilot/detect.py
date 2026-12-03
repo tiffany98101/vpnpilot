@@ -244,6 +244,11 @@ class NetworkStatusDetector(Detector):
             [self._nmcli, "-t", "-f", "CONNECTIVITY", "general"],
             timeout=3.0,
         )
+        if result.ok and result.stdout.strip().casefold() in {"limited", "portal", "none"}:
+            result = await _run_command(
+                [self._nmcli, "-t", "networking", "connectivity", "check"],
+                timeout=5.0,
+            )
         if not result.ok:
             return None
         value = (

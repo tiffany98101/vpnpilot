@@ -144,9 +144,9 @@ def missing_cli_message() -> str:
         f"`{PROTONVPN_BIN}`.\n\n"
         "On Fedora, install Proton's repository and then run:\n"
         f"  sudo dnf install {PROTONVPN_RPM_PACKAGE}\n\n"
-        "After installation, sign in from a terminal with:\n"
+        "After installation, launch VPNPilot and choose Sign in, or use a terminal:\n"
         f"  {PROTONVPN_BIN} signin <email>\n\n"
-        "VPNPilot does not ask for or handle Proton VPN credentials."
+        "VPNPilot does not save account credentials. The official Proton VPN CLI manages your session."
     )
 
 

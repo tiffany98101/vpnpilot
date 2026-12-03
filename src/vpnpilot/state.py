@@ -24,6 +24,11 @@ class ConnState(Enum):
     UNKNOWN = "unknown"
 
 
+NETWORK_UNAVAILABLE_STATES = frozenset(
+    {ConnState.NETWORK_OFFLINE, ConnState.NETWORK_LIMITED, ConnState.CAPTIVE_PORTAL}
+)
+
+
 class AuthState(Enum):
     SIGNED_IN = "signed_in"
     SIGNED_OUT = "signed_out"
